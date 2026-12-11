@@ -1,15 +1,15 @@
-# Workspace ROS 2 — Sistema de Missões Autônomas (ciclo C2)
+# Workspace ROS 2 — Sistema de Missões Autônomas (ciclos C2 e C5)
 
-Implementação, em ROS 2 Jazzy, da Tarefa 1 e dos serviços comuns às duas tarefas, conforme o nível n
+Implementação, em ROS 2 Jazzy, das Tarefas 1 e 2 e dos serviços comuns às duas, conforme o nível n
 (`modelo_sysml/03_NivelN.sysml`). Cada arquivo corresponde a uma folha do modelo. A lógica de cada módulo é uma
 classe sem dependência de ROS 2, testável com `pytest` em qualquer máquina. O nó rclpy fica na função `main()`
 do mesmo arquivo.
 
 | Pacote | Conteúdo |
 |---|---|
-| `psi3442_interfaces` | 10 mensagens (`msg/`), unidades SI |
-| `psi3442_tarefas` | nós, simulador, configuração (`config/`), launch, exportador de CSV e testes |
-| `psi3442_gazebo` | simulação da Tarefa 1 no Gazebo Harmonic: mundo, app ponte simulado e launch |
+| `psi3442_interfaces` | 14 mensagens (`msg/`), unidades SI |
+| `psi3442_tarefas` | nós, simulador, configuração (`config/`), launch, ferramentas (CSV, métricas, dados sintéticos, treino YOLO), modelo ONNX (`modelos/`) e testes |
+| `psi3442_gazebo` | simulação das Tarefas 1 e 2 no Gazebo Harmonic: mundo da Tarefa 1, gerador da sala da Tarefa 2, app ponte simulado, avaliador e launches |
 
 ## Nós e módulos
 
@@ -22,7 +22,10 @@ do mesmo arquivo.
 | `estimacao_estado` | `no_estimacao_estado.py` | EstimadorEstado |
 | `controle_voo` | `no_controle_voo.py` | ControladorPosicao |
 | `supervisao` | `no_supervisao.py` | MonitorFalhas |
-| `ponte_dji` | `no_ponte_dji.py` (+ `cliente_socket_ponte.py`) | ConversorMensagens, ClienteSocketPonte |
+| `tarefa2` | `no_tarefa2.py` (+ `cronometro_permanencia.py`, reutilizado) | SupervisorTarefa2, PlanejadorVarredura, PlanejadorRotas, EstimadorDistanciaAlvo |
+| `visao_computacional` | `no_visao_computacional.py` (+ `modelos/baloes_yolov8n.onnx`) | DetectorYolo, GeometriaCamera, MedidorProximidade |
+| `mapeamento_local` | `no_mapeamento_local.py` | FusaoBaloes, GradeOcupacao |
+| `ponte_dji` | `no_ponte_dji.py` (+ `cliente_socket_ponte.py`) | ConversorMensagens, ClienteSocketPonte, ClienteVideo |
 | `simulador_ponte` | `simulador_cinematico.py` | substitui o app ponte + drone nos ensaios sem voo |
 | — | `launch/registro.launch.py`, `ferramentas/exportar_csv.py` | GravadorRosbag, ExportadorCsv |
 
@@ -120,9 +123,33 @@ Resultado verificado em 24/11, com 5 s por vértice:
 
 A renderização é por software (`LIBGL_ALWAYS_SOFTWARE=1`), suficiente para esta sala.
 
+## Simulação no Gazebo (Tarefa 2)
+
+```bash
+ros2 launch psi3442_gazebo tarefa2_gazebo.launch.py semente:=1 baloes:=6 [gui:=false] [comando_automatico:=true] \
+    [config:=…/tarefas_teste_rapido.yaml | …/tarefas_t2_um_alvo.yaml]
+```
+
+- **Sala:** gerada a cada execução por `gerar_sala_t2.py`, a partir da semente. Os balões têm cores e posições
+  aleatórias, há pelo menos um de cada cor-alvo, e paredes e móveis ficam em volta do volume permitido. A sala e a
+  verdade (`verdade.yaml`) ficam em `pasta_sala`.
+- **Aeronave:** o mesmo modelo da Tarefa 1, mais:
+  - câmera 640×480 (`/dji/camera` pelo ros_gz_bridge, no lugar do canal de vídeo do app);
+  - lidar 2D de 120 raios (`/dji/obstaculos`, no lugar da percepção da DJI).
+  - O app simulado mantém o corpo nivelado, como a estabilização e o gimbal da DJI fazem com a câmera.
+- **Relógio:** os launches do Gazebo passam `use_sim_time:=true`. Cronômetro e prazos usam o relógio do simulador
+  (R04); só o nó ponte fica em tempo real, como o app.
+- **Avaliador** (`avaliador_t2`):
+  - lê a verdade, que nunca chega à aplicação (R05);
+  - publica `/avaliador/distancia_m`;
+  - grava `avaliacao.csv` (d real a 10 Hz) e `resumo.yaml`, com d mín./máx. por permanência, colisões, folga a não
+    alvos e cores realmente destruídas.
+- **Sem sudo:** `bash ambiente/instalar_gazebo.sh` (conda RoboStack).
+
 ## Protocolo da ponte (ContratoSocketPonte)
 
-TCP na porta 5760, JSON UTF-8, uma mensagem por linha, com o campo `tipo`. A especificação completa dos campos
+TCP na porta 5760, JSON UTF-8, uma mensagem por linha, com o campo `tipo`; vídeo na porta 5761 (cabeçalho JSON +
+JPEG). A especificação completa dos campos
 está no cabeçalho de `no_ponte_dji.py`, que o app ponte em Kotlin (ciclo C3) deve seguir.
 O simulador (`simulador_cinematico.py`) é a implementação de referência do lado do app:
 
